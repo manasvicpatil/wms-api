@@ -35,4 +35,5 @@ urlpatterns = [
     path("api/locations/<str:code>/hold/", warehouse_api.HoldView.as_view()),
     path("api/shuttle/", warehouse_api.ShuttleView.as_view()),
     path("api/dashboard/", warehouse_api.DashboardView.as_view()),
+    path("api/occupancy-history/", warehouse_api.OccupancyHistoryView.as_view()),
 ]

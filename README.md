@@ -63,7 +63,7 @@ See `.env.example`. Never commit real passwords.
 ## Tests
 
 ```bash
-python manage.py test        # 33 API tests: permissions, load/unload/hold rules, filters, profile, user admin, seed
+python manage.py test        # 34 API tests: permissions, load/unload/hold rules, filters, profile, user admin, seed
 ```
 
 ## API summary
@@ -89,6 +89,7 @@ Errors share one shape: `{"detail": "...", "code": "...", "errors": {field: [...
 | `DELETE /api/locations/<code>/hold/` | technician, admin | release the hold |
 | `GET /api/shuttle/` | any | identifier, status, battery from DB |
 | `GET /api/dashboard/` | auditor, admin | counts, 7-day history, breakdowns |
+| `GET /api/occupancy-history/?end=YYYY-MM-DD&days=7` | auditor, admin | any past week of daily occupancy / on hold / free, plus earliest data date |
 | `GET/POST /api/users/` | admin | create auditor/technician |
 | `PATCH/DELETE /api/users/<id>/` | admin | change role / remove access (deactivate) |
 | `POST /api/users/<id>/set-password/` | admin | reset password, signs user out |

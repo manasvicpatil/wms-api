@@ -302,6 +302,38 @@ class ShuttleView(APIView):
         return Response(ShuttleSerializer(shuttle).data)
 
 
+class OccupancyHistoryView(APIView):
+    """Seven (or `days`) days of occupancy ending on `end` (YYYY-MM-DD, default today).
+
+    Lets the dashboard page back week by week. `earliest` is the first day with any
+    recorded activity, so the UI knows when to stop paging back.
+    """
+
+    permission_classes = [CanViewDashboard]
+
+    def get(self, request):
+        today = timezone.localdate()
+        end = _parse_day(request.query_params["end"], "end") if request.query_params.get("end") else today
+        end = min(end, today)
+        try:
+            days = max(1, min(int(request.query_params.get("days", 7)), 31))
+        except ValueError:
+            days = 7
+        first_load = Pallet.objects.order_by("loaded_at").values_list("loaded_at", flat=True).first()
+        first_hold = LocationHold.objects.order_by("placed_at").values_list("placed_at", flat=True).first()
+        firsts = [timezone.localdate(t) for t in (first_load, first_hold) if t]
+        return Response(
+            {
+                "end": end.isoformat(),
+                "days": days,
+                "today": today.isoformat(),
+                "earliest": min(firsts).isoformat() if firsts else today.isoformat(),
+                "capacity": STORAGE_CAPACITY,
+                "history": daily_history(days, today=end),
+            }
+        )
+
+
 class DashboardView(APIView):
     permission_classes = [CanViewDashboard]
 

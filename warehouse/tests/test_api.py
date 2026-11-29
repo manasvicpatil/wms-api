@@ -349,3 +349,19 @@ class ProfileTests(Base):
         a, b = self.client_for(self.tech), self.client_for(self.tech)
         self.assertEqual(a.post("/api/auth/logout-all/").status_code, 204)
         self.assertEqual(b.get("/api/auth/me/").status_code, 401)
+
+
+class OccupancyHistoryTests(Base):
+    def test_paging_and_permissions(self):
+        c = self.client_for(self.auditor)
+        res = c.get("/api/occupancy-history/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data["history"]), 7)
+        self.assertTrue(res.data["history"][-1]["is_live"])
+        prev = c.get("/api/occupancy-history/?end=2026-01-07").data
+        self.assertEqual(prev["history"][0]["date"], "2026-01-01")
+        self.assertFalse(any(d["is_live"] for d in prev["history"]))
+        future = c.get("/api/occupancy-history/?end=2999-01-01").data
+        self.assertEqual(future["end"], future["today"])
+        self.assertEqual(c.get("/api/occupancy-history/?end=bad").status_code, 400)
+        self.assertEqual(self.client_for(self.tech).get("/api/occupancy-history/").status_code, 403)

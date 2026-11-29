@@ -217,13 +217,14 @@ def daily_history(days: int = 7, today: date | None = None) -> list[dict]:
     """
     tz = timezone.get_current_timezone()
     now = timezone.now()
-    today = today or timezone.localdate(now)
+    actual_today = timezone.localdate(now)
+    today = today or actual_today
     result = []
     for offset in range(days - 1, -1, -1):
         day = today - timedelta(days=offset)
         start = timezone.make_aware(datetime.combine(day, time.min), tz)
         end = start + timedelta(days=1) - timedelta(microseconds=1)
-        is_today = offset == 0
+        is_today = day == actual_today
         point = now if is_today else end
         occupied = occupied_at(point)
         on_hold = on_hold_at(point)
