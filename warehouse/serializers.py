@@ -96,11 +96,14 @@ class UnloadSerializer(serializers.Serializer):
 class MovementSerializer(serializers.ModelSerializer):
     pallet_number = serializers.CharField(source="pallet.pallet_number")
     product_name = serializers.CharField(source="pallet.product_name")
+    quantity = serializers.IntegerField(source="pallet.quantity")
     performed_by = serializers.SerializerMethodField()
 
     class Meta:
         model = Movement
-        fields = ("id", "kind", "pallet_number", "product_name", "location_code", "performed_by", "performed_at")
+        fields = (
+            "id", "kind", "pallet_number", "product_name", "quantity", "location_code", "performed_by", "performed_at",
+        )
 
     def get_performed_by(self, obj):
         return _username(obj.performed_by)
@@ -118,3 +121,30 @@ class ShuttleSerializer(serializers.ModelSerializer):
             "last_task_at",
             "updated_at",
         )
+
+
+class HoldSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    location = serializers.CharField(source="location.code")
+    reason = serializers.CharField()
+    placed_by = serializers.SerializerMethodField()
+    placed_at = serializers.DateTimeField()
+    released_by = serializers.SerializerMethodField()
+    released_at = serializers.DateTimeField(allow_null=True)
+    is_active = serializers.BooleanField()
+
+    def get_placed_by(self, obj):
+        return _username(obj.placed_by)
+
+    def get_released_by(self, obj):
+        return _username(obj.released_by)
+
+
+class HoldCreateSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=200)
+
+    def validate_reason(self, value):
+        value = " ".join(value.split())
+        if len(value) < 3:
+            raise serializers.ValidationError("Give a reason of at least 3 characters.")
+        return value

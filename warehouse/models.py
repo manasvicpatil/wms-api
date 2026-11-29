@@ -30,6 +30,37 @@ class Location(models.Model):
         return self.kind == self.Kind.STORAGE
 
 
+class LocationHold(models.Model):
+    """A storage location taken out of use (damage, inspection, cleaning...).
+
+    Only empty storage locations can be put on hold, and a held location
+    accepts no load/unload until released. Released holds are kept as history.
+    """
+
+    location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="holds")
+    reason = models.CharField(max_length=200)
+    placed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    placed_at = models.DateTimeField(default=timezone.now)
+    released_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    released_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-placed_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["location"], condition=Q(released_at__isnull=True), name="one_active_hold_per_location"
+            ),
+        ]
+
+    @property
+    def is_active(self) -> bool:
+        return self.released_at is None
+
+
 class Pallet(models.Model):
     """A pallet record. Unloaded pallets are kept (status=unloaded) as history."""
 

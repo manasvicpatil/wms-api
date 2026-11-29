@@ -10,7 +10,9 @@ from rest_framework.views import APIView
 from .models import AuthToken, Role, User
 from .permissions import IsAdmin
 from .serializers import (
+    ChangePasswordSerializer,
     LoginSerializer,
+    ProfileUpdateSerializer,
     SetPasswordSerializer,
     UserCreateSerializer,
     UserSerializer,
@@ -54,9 +56,42 @@ class LogoutView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class LogoutAllView(APIView):
+    """Sign out every session of the current user, including this one."""
+
+    def post(self, request):
+        request.user.auth_tokens.all().delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class MeView(APIView):
+    """GET own profile; PATCH name, email or profile picture."""
+
     def get(self, request):
         return Response(UserSerializer(request.user).data)
+
+    def patch(self, request):
+        serializer = ProfileUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        for field, value in serializer.validated_data.items():
+            setattr(user, field, value)
+        user.save(update_fields=[*serializer.validated_data.keys(), "is_staff"])
+        return Response(UserSerializer(user).data)
+
+
+class ChangePasswordView(APIView):
+    """Change own password. Other sessions are signed out; this one stays."""
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data, context={"user": request.user})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        with transaction.atomic():
+            user.set_password(serializer.validated_data["new_password"])
+            user.save()
+            user.auth_tokens.exclude(pk=getattr(request.auth, "pk", None)).delete()
+        return Response({"detail": "Password changed. Your other sessions were signed out."})
 
 
 def get_manageable_user(request, pk: int) -> User:

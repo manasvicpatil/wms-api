@@ -63,7 +63,7 @@ See `.env.example`. Never commit real passwords.
 ## Tests
 
 ```bash
-python manage.py test        # 26 API tests: permissions, load/unload rules, races, user admin, seed idempotency
+python manage.py test        # 33 API tests: permissions, load/unload/hold rules, filters, profile, user admin, seed
 ```
 
 ## API summary
@@ -75,13 +75,18 @@ Errors share one shape: `{"detail": "...", "code": "...", "errors": {field: [...
 | --- | --- | --- |
 | `POST /api/auth/login/` | public | `{username, password}` → `{token, user}` |
 | `POST /api/auth/logout/` | any | revokes this session's token |
-| `GET /api/auth/me/` | any | |
+| `GET/PATCH /api/auth/me/` | any | own profile: first/last name, email, avatar (data URL) |
+| `POST /api/auth/change-password/` | any | `{current_password, new_password}`; other sessions signed out |
+| `POST /api/auth/logout-all/` | any | revoke every session of this user |
 | `GET /api/warehouse/` | any | 25 locations with pallet data + summary |
-| `GET /api/pallets/?status=in_stock\|unloaded&search=` | any | inspection list |
+| `GET /api/pallets/?status=in_stock\|unloaded\|all&search=&location=&loaded_from=&loaded_to=` | any | inspection list (dates YYYY-MM-DD, inclusive) |
 | `GET /api/pallets/<id>/` | any | pallet + its movement history |
 | `POST /api/operations/load/` | technician, admin | `{pallet_number, barcode, product_name, quantity, location}` |
 | `POST /api/operations/unload/` | technician, admin | `{location, pallet_id?}` — `pallet_id` guards against stale screens |
-| `GET /api/movements/?limit=` | any | recent operations |
+| `GET /api/movements/?kind=&search=&user=&location=&date_from=&date_to=&limit=` | any | operation log with filters |
+| `GET /api/holds/?active=true` | any | location hold history / active holds |
+| `POST /api/locations/<code>/hold/` | technician, admin | `{reason}`; empty storage locations only |
+| `DELETE /api/locations/<code>/hold/` | technician, admin | release the hold |
 | `GET /api/shuttle/` | any | identifier, status, battery from DB |
 | `GET /api/dashboard/` | auditor, admin | counts, 7-day history, breakdowns |
 | `GET/POST /api/users/` | admin | create auditor/technician |

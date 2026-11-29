@@ -243,7 +243,7 @@ class HistoryAndSeedTests(TestCase):
         self.assertEqual(history[-1]["occupied"], in_stock)
         self.assertTrue(history[-1]["is_live"])
         for day in history:
-            self.assertEqual(day["occupied"] + day["free"], 24)
+            self.assertEqual(day["occupied"] + day["on_hold"] + day["free"], 24)
 
     def test_seed_does_not_touch_existing_stock(self):
         tech = make_user("t", Role.TECHNICIAN)
@@ -256,3 +256,96 @@ class HistoryAndSeedTests(TestCase):
         self.assertEqual(Pallet.objects.count(), 1)
         self.assertEqual(Pallet.objects.get().pallet_number, "KEEP-1")
         self.assertIsNotNone(tech.pk)
+
+
+class HoldTests(Base):
+    def test_hold_blocks_load_and_release_restores(self):
+        c = self.client_for(self.tech)
+        res = c.post("/api/locations/D3/hold/", {"reason": "  Broken   rail  "}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["hold"]["reason"], "Broken rail")
+        loc = next(l for l in res.data["warehouse"]["locations"] if l["code"] == "D3")
+        self.assertEqual(loc["state"], "on_hold")
+        self.assertEqual(res.data["warehouse"]["summary"]["on_hold"], 1)
+        self.assertEqual(res.data["warehouse"]["summary"]["free"], 23)
+
+        blocked = self.load(c, location="D3")
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.data["code"], "location_on_hold")
+        self.assertEqual(c.post("/api/locations/D3/hold/", {"reason": "again"}, format="json").data["code"], "already_on_hold")
+
+        released = c.delete("/api/locations/D3/hold/")
+        self.assertEqual(released.status_code, 200)
+        self.assertEqual(self.load(c, location="D3").status_code, 201)
+        self.assertEqual(c.delete("/api/locations/D3/hold/").data["code"], "not_on_hold")
+
+    def test_hold_rules(self):
+        c = self.client_for(self.tech)
+        self.load(c)  # B2 occupied
+        self.assertEqual(c.post("/api/locations/B2/hold/", {"reason": "x y z"}, format="json").data["code"], "location_occupied")
+        self.assertEqual(c.post("/api/locations/A1/hold/", {"reason": "x y z"}, format="json").status_code, 400)
+        self.assertEqual(c.post("/api/locations/C3/hold/", {"reason": "x"}, format="json").status_code, 400)
+        self.assertEqual(self.client_for(self.auditor).post("/api/locations/C3/hold/", {"reason": "inspection"}, format="json").status_code, 403)
+
+    def test_history_counts_holds(self):
+        c = self.client_for(self.tech)
+        c.post("/api/locations/E4/hold/", {"reason": "Cleaning"}, format="json")
+        today = daily_history(7)[-1]
+        self.assertEqual(today["on_hold"], 1)
+        self.assertEqual(today["occupied"] + today["on_hold"] + today["free"], 24)
+        dash = self.client_for(self.auditor).get("/api/dashboard/").data
+        self.assertEqual(dash["current"]["on_hold"], 1)
+        self.assertEqual(dash["active_holds"][0]["location"], "E4")
+
+
+class FilterTests(Base):
+    def test_movement_and_pallet_filters(self):
+        c = self.client_for(self.tech)
+        self.load(c, pallet_number="ALPHA-1", product_name="Apples")
+        self.load(c, pallet_number="BETA-2", barcode="22223333", product_name="Bananas", location="C3")
+        c.post("/api/operations/unload/", {"location": "B2"}, format="json")
+        today = timezone.localdate().isoformat()
+
+        unloads = c.get("/api/movements/?kind=unload").data
+        self.assertEqual([m["pallet_number"] for m in unloads], ["ALPHA-1"])
+        self.assertEqual(len(c.get("/api/movements/?search=banana").data), 1)
+        self.assertEqual(len(c.get(f"/api/movements/?user=tech&date_from={today}&date_to={today}").data), 3)
+        self.assertEqual(len(c.get("/api/movements/?date_from=2000-01-01&date_to=2000-01-02").data), 0)
+        self.assertEqual(c.get("/api/movements/?date_from=bad").status_code, 400)
+        self.assertEqual(c.get(f"/api/movements/?date_from={today}&date_to=2000-01-01").status_code, 400)
+
+        self.assertEqual(len(c.get("/api/pallets/?status=unloaded").data), 1)
+        self.assertEqual(len(c.get("/api/pallets/?status=all").data), 2)
+        self.assertEqual(len(c.get(f"/api/pallets/?loaded_from={today}").data), 1)
+        self.assertEqual(len(c.get("/api/pallets/?location=C3").data), 1)
+
+
+class ProfileTests(Base):
+    PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    def test_update_profile_and_avatar(self):
+        c = self.client_for(self.auditor)
+        res = c.patch("/api/auth/me/", {"first_name": " Asha ", "last_name": "Rao", "avatar": self.PNG}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["display_name"], "Asha Rao")
+        self.assertEqual(res.data["role"], "auditor")
+        self.assertEqual(c.patch("/api/auth/me/", {"avatar": "data:text/html;base64,AAAA"}, format="json").status_code, 400)
+        # Role cannot be changed through the profile.
+        c.patch("/api/auth/me/", {"role": "admin"}, format="json")
+        self.auditor.refresh_from_db()
+        self.assertEqual(self.auditor.role, "auditor")
+
+    def test_change_password_keeps_this_session_only(self):
+        c = self.client_for(self.tech)
+        other = self.client_for(self.tech)
+        bad = c.post("/api/auth/change-password/", {"current_password": "wrong-one-123", "new_password": "Brand-New-Pass-42"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        ok = c.post("/api/auth/change-password/", {"current_password": PW, "new_password": "Brand-New-Pass-42"}, format="json")
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertEqual(c.get("/api/auth/me/").status_code, 200)
+        self.assertEqual(other.get("/api/auth/me/").status_code, 401)
+
+    def test_logout_all(self):
+        a, b = self.client_for(self.tech), self.client_for(self.tech)
+        self.assertEqual(a.post("/api/auth/logout-all/").status_code, 204)
+        self.assertEqual(b.get("/api/auth/me/").status_code, 401)

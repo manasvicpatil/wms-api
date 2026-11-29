@@ -6,7 +6,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import STORAGE_CAPACITY, TRANSFER_POINT, Location, Movement, Pallet, Shuttle
+from .models import STORAGE_CAPACITY, TRANSFER_POINT, Location, LocationHold, Movement, Pallet, Shuttle
 
 
 class OperationError(Exception):
@@ -46,6 +46,62 @@ def _check_shuttle_available() -> None:
         )
 
 
+def active_hold(location: Location) -> LocationHold | None:
+    return LocationHold.objects.filter(location=location, released_at__isnull=True).first()
+
+
+def _check_not_on_hold(location: Location) -> None:
+    hold = active_hold(location)
+    if hold:
+        raise OperationError(
+            f"Location {location.code} is on hold ({hold.reason}). Release the hold first.",
+            "location_on_hold",
+            409,
+            "location",
+        )
+
+
+def place_hold(location_code: str, reason: str, user) -> LocationHold:
+    """Take an empty storage location out of use."""
+    code = location_code.strip().upper()
+    with transaction.atomic():
+        try:
+            location = Location.objects.select_for_update().get(code=code)
+        except Location.DoesNotExist:
+            raise OperationError(f"Location {code} does not exist.", "invalid_location", 400, "location")
+        if not location.is_storage:
+            raise OperationError("A1 is the transfer point and cannot be put on hold.", "invalid_location", 400, "location")
+        if active_hold(location):
+            raise OperationError(f"Location {code} is already on hold.", "already_on_hold", 409)
+        if Pallet.objects.filter(location=location, status=Pallet.Status.IN_STOCK).exists():
+            raise OperationError(
+                f"Location {code} holds a pallet. Unload it before putting the location on hold.",
+                "location_occupied",
+                409,
+            )
+        try:
+            with transaction.atomic():
+                return LocationHold.objects.create(location=location, reason=reason, placed_by=user)
+        except IntegrityError:
+            raise OperationError(f"Location {code} is already on hold.", "already_on_hold", 409)
+
+
+def release_hold(location_code: str, user) -> LocationHold:
+    code = location_code.strip().upper()
+    with transaction.atomic():
+        try:
+            location = Location.objects.select_for_update().get(code=code)
+        except Location.DoesNotExist:
+            raise OperationError(f"Location {code} does not exist.", "invalid_location", 400, "location")
+        hold = active_hold(location)
+        if hold is None:
+            raise OperationError(f"Location {code} is not on hold.", "not_on_hold", 409)
+        hold.released_at = timezone.now()
+        hold.released_by = user
+        hold.save()
+        return hold
+
+
 def load_pallet(req: LoadRequest, user) -> Pallet:
     """Palletize at A1 and transfer to a free storage location."""
     code = req.location_code.strip().upper()
@@ -61,6 +117,7 @@ def load_pallet(req: LoadRequest, user) -> Pallet:
             raise OperationError(f"Location {code} does not exist.", "invalid_location", 400, "location")
         if not location.is_storage:
             raise OperationError(f"{code} is not a storage location.", "invalid_location", 400, "location")
+        _check_not_on_hold(location)
 
         if Pallet.objects.filter(location=location, status=Pallet.Status.IN_STOCK).exists():
             raise OperationError(f"Location {code} is already occupied.", "location_occupied", 409, "location")
@@ -109,6 +166,7 @@ def unload_pallet(location_code: str, user, expected_pallet_id: int | None = Non
             raise OperationError(f"Location {code} does not exist.", "invalid_location", 400, "location")
         if not location.is_storage:
             raise OperationError("A1 is the transfer point; there is nothing stored there.", "invalid_location", 400)
+        _check_not_on_hold(location)
 
         pallet = Pallet.objects.filter(location=location, status=Pallet.Status.IN_STOCK).first()
         if pallet is None:
@@ -141,6 +199,15 @@ def occupied_at(moment: datetime) -> int:
     return Pallet.objects.filter(loaded_at__lte=moment).filter(Q(unloaded_at__isnull=True) | Q(unloaded_at__gt=moment)).count()
 
 
+def on_hold_at(moment: datetime) -> int:
+    """Number of storage locations on hold at an instant."""
+    return (
+        LocationHold.objects.filter(placed_at__lte=moment)
+        .filter(Q(released_at__isnull=True) | Q(released_at__gt=moment))
+        .count()
+    )
+
+
 def daily_history(days: int = 7, today: date | None = None) -> list[dict]:
     """Occupancy for the last `days` calendar days (oldest first).
 
@@ -159,6 +226,7 @@ def daily_history(days: int = 7, today: date | None = None) -> list[dict]:
         is_today = offset == 0
         point = now if is_today else end
         occupied = occupied_at(point)
+        on_hold = on_hold_at(point)
 
         moves = list(
             Movement.objects.filter(performed_at__gte=start, performed_at__lte=point)
@@ -174,7 +242,8 @@ def daily_history(days: int = 7, today: date | None = None) -> list[dict]:
             {
                 "date": day.isoformat(),
                 "occupied": occupied,
-                "free": STORAGE_CAPACITY - occupied,
+                "on_hold": on_hold,
+                "free": STORAGE_CAPACITY - occupied - on_hold,
                 "peak_occupied": max(peak, occupied),
                 "loads": moves.count(Movement.Kind.LOAD),
                 "unloads": moves.count(Movement.Kind.UNLOAD),

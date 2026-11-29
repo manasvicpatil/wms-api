@@ -13,10 +13,11 @@ from datetime import datetime, time, timedelta
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounts.models import Role, User
-from warehouse.models import Location, Movement, Pallet, Shuttle
+from warehouse.models import Location, LocationHold, Movement, Pallet, Shuttle
 
 DEMO_ACCOUNTS = [
     (Role.ADMIN, "EVAL_ADMIN_USERNAME", "EVAL_ADMIN_PASSWORD", "demo_admin"),
@@ -148,7 +149,37 @@ class Command(BaseCommand):
                 unload(at(day, 16, minute % 60))
                 minute += 5
 
+        # Sample holds, each on a location that had no pallet for the whole hold
+        # window: one finished earlier in the week and one still active.
+        def aware(day, at):
+            return timezone.make_aware(datetime.combine(day, at), tz)
+
+        def free_during(loc, start, end):
+            return not Pallet.objects.filter(last_location_code=loc.code, loaded_at__lt=end).filter(
+                Q(unloaded_at__isnull=True) | Q(unloaded_at__gt=start)
+            ).exists()
+
+        now = timezone.now()
+        samples = [
+            ("Damaged upright beam, awaiting inspection", aware(today - timedelta(days=2), time(17, 30)), None),
+            ("Sprinkler maintenance above bay", aware(today - timedelta(days=5), time(9, 30)), aware(today - timedelta(days=4), time(16, 0))),
+        ]
+        taken = set()
+        for reason, start, end in samples:
+            for loc in reversed(storage):
+                if loc.code in taken or not free_during(loc, start, end or now):
+                    continue
+                LocationHold.objects.create(
+                    location=loc, reason=reason, placed_by=technician, placed_at=start,
+                    released_by=technician if end else None, released_at=end,
+                )
+                taken.add(loc.code)
+                break
+
         Shuttle.objects.update(last_task="Seeded demo history", last_task_at=timezone.now())
         self.stdout.write(
-            self.style.SUCCESS(f"Seeded {counter} pallets / {events} movements; {len(occupied)} pallets now in stock.")
+            self.style.SUCCESS(
+                f"Seeded {counter} pallets / {events} movements; {len(occupied)} pallets now in stock; "
+                f"{LocationHold.objects.filter(released_at__isnull=True).count()} location on hold."
+            )
         )

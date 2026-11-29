@@ -14,6 +14,14 @@ class User(AbstractUser):
     """Application user. Exactly one role per user."""
 
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.AUDITOR)
+    # Small profile picture stored in the database as a data URL (resized in
+    # the browser to 128 px), so it survives hosts with ephemeral disks.
+    avatar = models.TextField(blank=True, default="")
+
+    @property
+    def display_name(self) -> str:
+        full = f"{self.first_name} {self.last_name}".strip()
+        return full or self.username
 
     @property
     def is_admin_role(self) -> bool:
