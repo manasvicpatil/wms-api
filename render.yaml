@@ -1,0 +1,34 @@
+# Render Blueprint for the API (free plan). Secrets are set in the dashboard.
+services:
+  - type: web
+    name: wms-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-deploy.txt && python manage.py collectstatic --noinput
+    startCommand: python manage.py migrate --noinput && python manage.py seed_demo && gunicorn config.wsgi --bind 0.0.0.0:$PORT --workers 2
+    healthCheckPath: /health/
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.1
+      - key: DJANGO_SECURE
+        value: "true"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: EVAL_ADMIN_USERNAME
+        value: demo_admin
+      - key: EVAL_ADMIN_PASSWORD
+        sync: false
+      - key: EVAL_AUDITOR_USERNAME
+        value: demo_auditor
+      - key: EVAL_AUDITOR_PASSWORD
+        sync: false
+      - key: EVAL_TECHNICIAN_USERNAME
+        value: demo_technician
+      - key: EVAL_TECHNICIAN_PASSWORD
+        sync: false
